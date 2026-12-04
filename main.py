@@ -1,14 +1,4 @@
-#!/usr/bin/env python3
-"""One-day front page: Friday 4 December 2026, drawn from scratch.
-
-Standard library only, no network, deterministic: two runs write the
-same bytes to MAKEFUN_OUTPUT_DIR/entry.png (default /output).
-Glyphs come from the baked font_data module next to this file.
-"""
-
 import base64
-import binascii
-import math
 import os
 import struct
 import sys
@@ -21,72 +11,38 @@ import font_data
 W = 1024
 H = 1024
 
-# Palette: a newspaper front page.
-PAPER = (247, 242, 231)
-INK = (26, 26, 26)
-NAVY = (27, 42, 74)
-NAVY_DARK = (18, 30, 56)
-GOLD = (217, 154, 31)
-GOLD_DARK = (176, 118, 16)
-RED = (176, 42, 42)
-TEAL = (15, 107, 107)
-BROWN = (138, 90, 26)
-MUTED = (90, 84, 72)
+NAVY = (18, 27, 68)
+NAVY2 = (30, 44, 96)
+GOLD = (214, 158, 46)
+GOLD_LT = (238, 196, 90)
+PAPER = (250, 246, 236)
+INK = (24, 24, 24)
+GREY = (96, 90, 82)
+RED = (178, 34, 34)
+TEAL = (0, 122, 110)
+BROWN = (146, 96, 34)
 WHITE = (255, 255, 255)
-CREAM_LINE = (214, 203, 178)
-CARD_BG = (255, 253, 247)
+CREAM = (244, 238, 224)
 
-
-# ---------------------------------------------------------------- PNG writer
-
-def _chunk(kind, data):
-    body = kind + data
-    return struct.pack(">I", len(data)) + body + struct.pack(
-        ">I", binascii.crc32(body) & 0xFFFFFFFF)
-
-
-def write_png(path, width, height, pixels):
-    raw = bytearray()
-    stride = width * 3
-    for y in range(height):
-        raw.append(0)
-        raw += pixels[y * stride:(y + 1) * stride]
-    blob = zlib.compress(bytes(raw), 6)
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    data = (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr)
-            + _chunk(b"IDAT", blob) + _chunk(b"IEND", b""))
-    with open(path, "wb") as fh:
-        fh.write(data)
-    os.chmod(path, 0o644)
-
-
-# ---------------------------------------------------------------- canvas
 
 class Canvas:
-    def __init__(self, width, height, bg):
-        self.w = width
-        self.h = height
-        self.px = bytearray(width * height * 3)
-        self.fill(bg)
+    def __init__(self, w, h, bg):
+        self.w = w
+        self.h = h
+        self.px = bytearray(bytes(bg)) * (w * h)
 
-    def fill(self, color):
-        r, g, b = color
-        for i in range(0, len(self.px), 3):
-            self.px[i] = r
-            self.px[i + 1] = g
-            self.px[i + 2] = b
-
-    def dot(self, x, y, color, alpha=255):
-        if x < 0 or y < 0 or x >= self.w or y >= self.h:
-            return
-        i = (y * self.w + x) * 3
-        if alpha >= 255:
-            self.px[i], self.px[i + 1], self.px[i + 2] = color
-        else:
-            inv = 255 - alpha
-            self.px[i] = (color[0] * alpha + self.px[i] * inv) // 255
-            self.px[i + 1] = (color[1] * alpha + self.px[i + 1] * inv) // 255
-            self.px[i + 2] = (color[2] * alpha + self.px[i + 2] * inv) // 255
+    def blend(self, x, y, color, alpha):
+        if 0 <= x < self.w and 0 <= y < self.h and alpha > 0:
+            i = (y * self.w + x) * 3
+            if alpha >= 255:
+                self.px[i] = color[0]
+                self.px[i + 1] = color[1]
+                self.px[i + 2] = color[2]
+            else:
+                inv = 255 - alpha
+                self.px[i] = (color[0] * alpha + self.px[i] * inv) // 255
+                self.px[i + 1] = (color[1] * alpha + self.px[i + 1] * inv) // 255
+                self.px[i + 2] = (color[2] * alpha + self.px[i + 2] * inv) // 255
 
     def rect(self, x, y, w, h, color):
         x0 = max(0, x)
@@ -95,180 +51,238 @@ class Canvas:
         y1 = min(self.h, y + h)
         for yy in range(y0, y1):
             base = (yy * self.w + x0) * 3
-            for xx in range(x0, x1):
-                i = base + (xx - x0) * 3
-                self.px[i], self.px[i + 1], self.px[i + 2] = color
+            row = bytes(color) * (x1 - x0)
+            self.px[base:base + (x1 - x0) * 3] = row
 
     def disc(self, cx, cy, r, color):
         for yy in range(cy - r, cy + r + 1):
             dy = yy - cy
-            span = int(math.sqrt(max(0, r * r - dy * dy)))
-            for xx in range(cx - span, cx + span + 1):
-                self.dot(xx, yy, color)
+            dx = int((r * r - dy * dy) ** 0.5)
+            for xx in range(cx - dx, cx + dx + 1):
+                self.blend(xx, yy, color, 255)
 
-    def ring(self, cx, cy, r, color, thick=2):
+    def ring(self, cx, cy, r, thick, color):
         for yy in range(cy - r, cy + r + 1):
             for xx in range(cx - r, cx + r + 1):
-                d = math.hypot(xx - cx, yy - cy)
+                d = ((xx - cx) ** 2 + (yy - cy) ** 2) ** 0.5
                 if r - thick <= d <= r:
-                    self.dot(xx, yy, color)
-
-    def hline(self, x, y, w, color, thick=1):
-        self.rect(x, y, w, thick, color)
-
-    def vline(self, x, y, h, color, thick=1):
-        self.rect(x, y, thick, h, color)
+                    self.blend(xx, yy, color, 255)
 
     def line(self, x0, y0, x1, y1, color, thick=1):
         steps = max(abs(x1 - x0), abs(y1 - y0), 1)
-        for s in range(steps + 1):
-            t = s / steps
+        for i in range(steps + 1):
+            t = i / steps
             x = int(round(x0 + (x1 - x0) * t))
             y = int(round(y0 + (y1 - y0) * t))
-            if thick <= 1:
-                self.dot(x, y, color)
-            else:
-                self.disc(x, y, thick // 2, color)
+            self.disc(x, y, thick // 2, color)
 
-    def poly(self, points, color):
-        # Scanline fill; works for convex and simple concave polygons.
-        if len(points) < 3:
-            return
-        ys = [p[1] for p in points]
-        for y in range(min(ys), max(ys) + 1):
+    def poly(self, pts, color):
+        ys = [p[1] for p in pts]
+        for yy in range(max(0, min(ys)), min(self.h, max(ys) + 1)):
             xs = []
-            n = len(points)
-            for k in range(n):
-                ax, ay = points[k]
-                bx, by = points[(k + 1) % n]
-                if ay == by:
-                    continue
-                if (ay <= y < by) or (by <= y < ay):
-                    t = (y - ay) / (by - ay)
-                    xs.append(ax + t * (bx - ax))
+            n = len(pts)
+            for i in range(n):
+                x0, y0 = pts[i]
+                x1, y1 = pts[(i + 1) % n]
+                if (y0 <= yy < y1) or (y1 <= yy < y0):
+                    t = (yy - y0) / (y1 - y0)
+                    xs.append(x0 + t * (x1 - x0))
             xs.sort()
             for k in range(0, len(xs) - 1, 2):
-                x0 = int(math.ceil(xs[k]))
-                x1 = int(math.floor(xs[k + 1]))
-                for x in range(x0, x1 + 1):
-                    self.dot(x, y, color)
+                for xx in range(int(xs[k]), int(xs[k + 1]) + 1):
+                    self.blend(xx, yy, color, 255)
 
-    def star(self, cx, cy, r_out, r_in, points, color, rot=-math.pi / 2):
+    def star(self, cx, cy, ro, ri, n, color, rot=-1.5708):
+        import math
         pts = []
-        for k in range(points * 2):
-            r = r_out if k % 2 == 0 else r_in
-            a = rot + k * math.pi / points
-            pts.append((int(round(cx + r * math.cos(a))),
-                        int(round(cy + r * math.sin(a)))))
+        for i in range(n * 2):
+            r = ro if i % 2 == 0 else ri
+            a = rot + i * math.pi / n
+            pts.append((int(cx + r * math.cos(a)), int(cy + r * math.sin(a))))
         self.poly(pts, color)
 
 
-# ---------------------------------------------------------------- fonts
+def write_png(path, cv):
+    raw = bytearray()
+    for y in range(cv.h):
+        raw.append(0)
+        raw += cv.px[y * cv.w * 3:(y + 1) * cv.w * 3]
+    comp = zlib.compress(bytes(raw), 9)
 
-class Font:
-    def __init__(self, raw):
-        self.size = raw["size"]
-        self.ascent = raw["ascent"]
-        self.descent = raw["descent"]
-        self.box = self.ascent + self.descent
-        self.glyphs = {}
-        for code, g in raw["glyphs"].items():
-            adv, xoff, yoff, gw, gh, b64 = g
-            data = base64.b64decode(b64) if b64 else b""
-            self.glyphs[int(code)] = (adv, xoff, yoff, gw, gh, data)
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-    def glyph(self, ch):
-        g = self.glyphs.get(ord(ch))
+    ihdr = struct.pack(">IIBBBBB", cv.w, cv.h, 8, 2, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n"
+    data += chunk(b"IHDR", ihdr)
+    data += chunk(b"IDAT", comp)
+    data += chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(data)
+    os.chmod(path, 0o644)
+
+
+FONTS = font_data.load()
+
+
+def _glyph(fname, ch):
+    f = FONTS[fname]
+    g = f["glyphs"].get(str(ord(ch)))
+    if g is None:
+        g = f["glyphs"].get("32")
+    return g
+
+
+def text_width(fname, s):
+    w = 0
+    for ch in s:
+        g = _glyph(fname, ch)
+        if g:
+            w += g[0]
+    return w
+
+
+def draw_text(cv, fname, x, baseline, s, color):
+    f = FONTS[fname]
+    asc = f["ascent"]
+    pen = x
+    for ch in s:
+        g = _glyph(fname, ch)
         if g is None:
-            g = self.glyphs.get(63)  # '?'
-        return g
-
-    def width(self, text):
-        return sum(self.glyph(ch)[0] for ch in text)
-
-    def draw(self, cv, x, y_top, text, color):
-        cx = x
-        for ch in text:
-            adv, xoff, yoff, gw, gh, data = self.glyph(ch)
-            if gw and gh and data:
-                for row in range(gh):
-                    py = y_top + yoff + row
-                    for col in range(gw):
-                        a = data[row * gw + col]
-                        if a:
-                            cv.dot(cx + xoff + col, py, color, a)
-            cx += adv
-        return cx - x
-
-    def wrap(self, text, max_w):
-        lines = []
-        for para in text.split("\n"):
-            words = para.split(" ")
-            cur = ""
-            for word in words:
-                trial = word if not cur else cur + " " + word
-                if self.width(trial) <= max_w or not cur:
-                    cur = trial
-                else:
-                    lines.append(cur)
-                    cur = word
-            if cur:
-                lines.append(cur)
-        return lines
+            continue
+        adv, xoff, yoff, gw, gh, b64 = g
+        if gw > 0 and gh > 0 and b64:
+            bmp = base64.b64decode(b64)
+            top = baseline - asc + yoff
+            left = pen + xoff
+            for row in range(gh):
+                for col in range(gw):
+                    a = bmp[row * gw + col]
+                    if a:
+                        cv.blend(left + col, top + row, color, a)
+        pen += adv
+    return pen
 
 
-FONTS = {name: Font(raw) for name, raw in font_data.load().items()}
+def draw_centre(cv, fname, cx, baseline, s, color):
+    w = text_width(fname, s)
+    draw_text(cv, fname, cx - w // 2, baseline, s, color)
 
 
-def text(cv, font_name, x, y, s, color, align="left", max_w=None):
-    f = FONTS[font_name]
-    w = f.width(s)
-    if align == "center":
-        x = x - w // 2
-    elif align == "right":
-        x = x - w
-    if max_w is not None and w > max_w:
-        # shrink one step rather than overflow
-        order = ["B56", "B40", "B30", "B22", "B18", "R24", "R20"]
-        idx = order.index(font_name) if font_name in order else len(order)
-        for cand in order[idx + 1:]:
-            if cand.startswith(font_name[0]) and FONTS[cand].width(s) <= max_w:
-                return text(cv, cand, x, y, s, color, align="left")
-        # last resort: clip by wrapping
-        lines = FONTS[font_name].wrap(s, max_w)
-        yy = y
-        for ln in lines:
-            FONTS[font_name].draw(cv, x, yy, ln, color)
-            yy += FONTS[font_name].box
-        return yy - y
-    f.draw(cv, x, y, s, color)
-    return f.box
+def wrap(fname, s, maxw):
+    words = s.split(" ")
+    lines = []
+    cur = ""
+    for wd in words:
+        trial = wd if not cur else cur + " " + wd
+        if text_width(fname, trial) <= maxw or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = wd
+    if cur:
+        lines.append(cur)
+    return lines
 
 
-def para(cv, font_name, x, y, s, color, max_w, leading):
-    f = FONTS[font_name]
-    yy = y
-    for ln in f.wrap(s, max_w):
-        f.draw(cv, x, yy, ln, color)
-        yy += leading
-    return yy
+    if cur:
+        lines.append(cur)
+    return lines
 
 
-# ---------------------------------------------------------------- content
+def draw_wrapped(cv, fname, x, baseline, s, color, maxw, leading):
+    lines = wrap(fname, s, maxw)
+    y = baseline
+    for ln in lines:
+        draw_text(cv, fname, x, y, ln, color)
+        y += leading
+    return len(lines)
+
+
+def icon_burst(cv, x, y, s):
+    cx, cy = x + s // 2, y + s // 2
+    cv.disc(x + 8, y + 10, 9, (150, 150, 148))
+    cv.disc(x + s - 12, y + 14, 8, (150, 150, 148))
+    cv.disc(x + s - 6, y + s - 8, 7, (120, 118, 114))
+    for bx in range(5):
+        bh = 14 + ((bx * 37) % 26)
+        cv.rect(x + 6 + bx * (s - 12) // 5, y + s - 8 - bh, 10, bh, NAVY)
+    cv.star(cx, cy - 4, s // 2, s // 5, 9, (232, 126, 12))
+    cv.star(cx, cy - 4, s // 3, s // 7, 9, GOLD_LT)
+    cv.star(cx, cy - 4, s // 6, s // 12, 8, WHITE)
+
+
+def icon_medal(cv, x, y, s):
+    cx = x + s // 2
+    cv.poly([(cx - 12, y), (cx + 12, y), (cx + 5, y + 22), (cx - 5, y + 22)], RED)
+    cv.disc(cx, y + s - 20, 20, GOLD)
+    cv.ring(cx, y + s - 20, 20, 2, BROWN)
+    cv.ring(cx, y + s - 20, 15, 1, BROWN)
+    cv.star(cx, y + s - 20, 10, 4, 5, (255, 246, 200))
+
+
+def icon_chip(cv, x, y, s):
+    cx, cy = x + s // 2, y + s // 2
+    for i in range(3):
+        for px in (x + 2, x + s - 6):
+            cv.rect(px, y + 10 + i * 16, 5, 8, NAVY)
+        for py in (y + 2, y + s - 6):
+            cv.rect(x + 10 + i * 16, py, 8, 5, NAVY)
+    cv.rect(x + 8, y + 8, s - 16, s - 16, NAVY)
+    cv.rect(x + 12, y + 12, s - 24, s - 24, (40, 58, 120))
+    cv.rect(cx - 7, cy - 7, 14, 14, GOLD)
+
+
+def icon_gavel(cv, x, y, s):
+    cv.line(x + 12, y + s - 16, x + s - 8, y + 10, BROWN, 7)
+    cv.line(x + 10, y + 22, x + 34, y + 6, BROWN, 13)
+    cv.line(x + 28, y + 34, x + 52, y + 18, BROWN, 13)
+    cv.rect(x + 8, y + s - 8, s - 16, 4, NAVY)
+
+
+def icon_parliament(cv, x, y, s):
+    cx = x + s // 2
+    cv.poly([(x + 4, y + 20), (cx, y + 2), (x + s - 4, y + 20)], NAVY)
+    cv.disc(cx, y + 12, 4, GOLD)
+    for i in range(4):
+        cv.rect(x + 8 + i * 12, y + 24, 5, 22, NAVY)
+    cv.rect(x + 4, y + 46, s - 8, 4, NAVY)
+    cv.rect(x + 2, y + 52, s - 4, 4, NAVY)
+
+
+def icon_ballot(cv, x, y, s):
+    cv.rect(x + 6, y + 18, s - 12, s - 26, WHITE)
+    cv.rect(x + 6, y + 18, s - 12, s - 26, NAVY)
+    cv.rect(x + 10, y + 22, s - 20, s - 34, WHITE)
+    cv.rect(x + s // 2 - 12, y + 6, 24, 5, NAVY)
+    cv.line(x + 16, y + 34, x + 26, y + 44, TEAL, 5)
+    cv.line(x + 26, y + 44, x + 44, y + 24, TEAL, 5)
+
+
+def icon_coin(cv, x, y, s):
+    cx, cy = x + s // 2, y + s // 2 - 8
+    cv.disc(cx, cy, 19, GOLD)
+    cv.ring(cx, cy, 19, 2, BROWN)
+    draw_centre(cv, "B18", cx, cy + 6, "$", BROWN)
+    cv.poly([(x + 8, y + s - 18), (x + s - 8, y + s - 18),
+             (x + s // 2, y + s - 2)], RED)
+    cv.rect(x + s // 2 - 3, y + s - 30, 6, 14, RED)
+
 
 LEAD_KICKER = "UKRAINE \u00b7 WAR IN EUROPE"
-LEAD_HEAD = "MISSILE HITS KYIV MALL, 4 DEAD"
+LEAD_HEAD = ["MISSILE HITS KYIV MALL,", "4 DEAD"]
 LEAD_BODY = ("A Russian missile hits a shopping centre roof in Obolon; "
              "a fifth person dies in the morning attacks. Strikes hit "
              "bridges, rail and energy in seven regions.")
 
 TIMELINE = [
-    ("07:00", "KYIV", "Mall strike kills 4"),
+    ("07:00", "KYIV", "Kyiv mall hit, 4 dead"),
     ("09:30", "WASHINGTON", "Rubio: Russia not serious"),
-    ("12:00", "KATHMANDU", "Nepal flood toll jumps to 5,366"),
+    ("12:00", "KATHMANDU", "Flood toll hits 5,366"),
     ("14:00", "OSLO", "Nobel chair ousted"),
     ("16:00", "WASHINGTON", "Huang grilled on chips"),
-    ("18:00", "TEL AVIV", "Bennett MPs break away, back Eisenkot"),
+    ("18:00", "TEL AVIV", "Bennett MPs back Eisenkot"),
 ]
 
 CARDS = [
@@ -282,7 +296,7 @@ CARDS = [
      "Senate passes files bill; survivors may sue the DOJ.",
      NAVY, "gavel"),
     ("ISRAEL \u00b7 POLITICS", "BENNETT MPs DEFECT",
-     "Six Bennett MPs break ranks; talks race the deadline.",
+     "Six Bennett MPs break ranks; deadline looms.",
      BROWN, "parliament"),
     ("INDIA \u00b7 PARLIAMENT", "WOMEN\u2019S QUOTA BILLS PASS",
      "Three bills clear Parliament; quotas move closer.",
@@ -315,7 +329,7 @@ REGIONS = [
     ]),
 ]
 
-TICKER_ITEMS = [
+TICKER = [
     "Gukesh draws Game 8, trails 3-5",
     "Google launches Gemini 4 Live",
     "OpenAI reverses Cursor cutoff",
@@ -327,106 +341,30 @@ TICKER_ITEMS = [
 ]
 
 
-# ---------------------------------------------------------------- icons
-
-def icon_explosion(cv, cx, cy):
-    # City skyline bars.
-    for i, h in enumerate((34, 52, 44, 62, 40, 56, 30)):
-        x = cx - 84 + i * 25
-        cv.rect(x, cy + 58 - h, 18, h, NAVY)
-    # Smoke puffs.
-    cv.disc(cx - 62, cy - 34, 13, (150, 148, 140))
-    cv.disc(cx + 64, cy - 30, 11, (150, 148, 140))
-    cv.disc(cx - 44, cy - 52, 9, (176, 172, 162))
-    # Blast starburst.
-    cv.star(cx, cy - 6, 62, 30, 12, (217, 120, 20))
-    cv.star(cx, cy - 6, 40, 20, 12, GOLD)
-    cv.star(cx, cy - 6, 20, 10, 8, (255, 226, 140))
-    cv.disc(cx, cy - 6, 9, (255, 244, 200))
+def draw_masthead(cv):
+    cv.rect(0, 0, W, 92, NAVY)
+    cv.rect(0, 88, W, 4, GOLD)
+    draw_centre(cv, "B40", W // 2, 60, "THE WORLD IN ONE PICTURE", WHITE)
+    cv.rect(0, 92, W, 30, GOLD)
+    draw_centre(cv, "B22", W // 2, 116, "FRIDAY \u00b7 4 DECEMBER 2026", NAVY)
 
 
-def icon_medal(cv, cx, cy):
-    cv.poly([(cx - 13, cy - 26), (cx + 13, cy - 26),
-             (cx + 6, cy - 2), (cx - 6, cy - 2)], RED)
-    cv.poly([(cx - 13, cy - 26), (cx + 13, cy - 26),
-             (cx + 13, cy - 14), (cx - 13, cy - 14)], (176, 42, 42))
-    cv.disc(cx, cy + 6, 20, GOLD)
-    cv.ring(cx, cy + 6, 20, GOLD_DARK, 2)
-    cv.disc(cx, cy + 6, 14, (232, 178, 60))
-    cv.star(cx, cy + 6, 10, 4, 5, (255, 244, 200))
-
-
-def icon_chip(cv, cx, cy):
-    for k in range(3):
-        off = -12 + k * 12
-        cv.rect(cx + off - 2, cy - 26, 4, 6, INK)
-        cv.rect(cx + off - 2, cy + 20, 4, 6, INK)
-        cv.rect(cx - 26, cy + off - 2, 6, 4, INK)
-        cv.rect(cx + 20, cy + off - 2, 6, 4, INK)
-    cv.rect(cx - 20, cy - 20, 40, 40, NAVY)
-    cv.rect(cx - 13, cy - 13, 26, 26, (58, 84, 130))
-    cv.rect(cx - 6, cy - 6, 12, 12, GOLD)
-
-
-def icon_gavel(cv, cx, cy):
-    # Handle: a rotated bar.
-    ang = math.radians(-38)
-    dx, dy = math.cos(ang), math.sin(ang)
-    px, py = -dy, dx
-    hx0, hy0 = cx - 26 * dx, cy - 26 * dy
-    hx1, hy1 = cx + 26 * dx, cy + 26 * dy
-    hw = 4
-    cv.poly([(int(hx0 + px * hw), int(hy0 + py * hw)),
-             (int(hx1 + px * hw), int(hy1 + py * hw)),
-             (int(hx1 - px * hw), int(hy1 - py * hw)),
-             (int(hx0 - px * hw), int(hy0 - py * hw))], BROWN)
-    # Head: a rotated block at the top end.
-    bx, by = cx + 14 * dx, cy + 14 * dy
-    bx0, by0 = bx - 8 * dx, by - 8 * dy
-    bx1, by1 = bx + 8 * dx, by + 8 * dy
-    hw = 11
-    cv.poly([(int(bx0 + px * hw), int(by0 + py * hw)),
-             (int(bx1 + px * hw), int(by1 + py * hw)),
-             (int(bx1 - px * hw), int(by1 - py * hw)),
-             (int(bx0 - px * hw), int(by0 - py * hw))], (122, 78, 30))
-    cv.rect(cx - 16, cy + 18, 32, 6, NAVY)
-
-
-def icon_parliament(cv, cx, cy):
-    cv.poly([(cx - 24, cy - 6), (cx, cy - 26), (cx + 24, cy - 6)], NAVY)
-    cv.disc(cx, cy - 12, 4, GOLD)
-    for k in range(4):
-        x = cx - 18 + k * 12
-        cv.rect(x, cy - 4, 6, 22, NAVY)
-    cv.rect(cx - 26, cy + 18, 52, 5, NAVY)
-    cv.rect(cx - 22, cy + 23, 44, 4, NAVY)
-
-
-def icon_ballot(cv, cx, cy):
-    cv.rect(cx - 20, cy - 6, 40, 26, WHITE)
-    cv.rect(cx - 20, cy - 6, 40, 26, NAVY)  # filled, then inner panel
-    cv.rect(cx - 17, cy - 3, 34, 20, CARD_BG)
-    cv.rect(cx - 17, cy - 3, 34, 20, NAVY)
-    cv.rect(cx - 14, cy, 28, 14, CARD_BG)
-    cv.rect(cx - 10, cy - 16, 20, 10, WHITE)
-    cv.rect(cx - 10, cy - 16, 20, 10, NAVY)
-    cv.rect(cx - 7, cy - 13, 14, 4, NAVY)
-    # Green check mark.
-    cv.line(cx - 9, cy + 6, cx - 3, cy + 12, (22, 130, 60), 3)
-    cv.line(cx - 3, cy + 12, cx + 11, cy - 4, (22, 130, 60), 3)
-
-
-def icon_coin(cv, cx, cy):
-    cv.disc(cx, cy - 4, 19, GOLD)
-    cv.ring(cx, cy - 4, 19, GOLD_DARK, 2)
-    cv.disc(cx, cy - 4, 14, (232, 178, 60))
-    text(cv, "B18", cx, cy - 12, "$", GOLD_DARK, align="center")
-    # Falling arrow below the coin.
-    cv.rect(cx - 3, cy + 16, 6, 10, RED)
-    cv.poly([(cx - 10, cy + 16), (cx + 10, cy + 16), (cx, cy + 28)], RED)
+def draw_lead(cv):
+    x = 28
+    draw_text(cv, "B18", x, 148, LEAD_KICKER, RED)
+    y = 188
+    for ln in LEAD_HEAD:
+        draw_text(cv, "B40", x, y, ln, INK)
+        y += 42
+    body_w = 740
+    n = draw_wrapped(cv, "R20", x, 264, LEAD_BODY, INK, body_w, 23)
+    print("lead body lines:", n)
+    icon_burst(cv, 800, 132, 150)
+    cv.rect(x, 320, W - 2 * x, 2, INK)
 
 
 ICONS = {
+    "burst": icon_burst,
     "medal": icon_medal,
     "chip": icon_chip,
     "gavel": icon_gavel,
@@ -436,139 +374,110 @@ ICONS = {
 }
 
 
-# ---------------------------------------------------------------- sections
-
-def draw_masthead(cv):
-    cv.rect(0, 0, W, 72, NAVY)
-    cv.rect(0, 70, W, 2, GOLD)
-    text(cv, "B56", W // 2, 3, "THE WORLD IN ONE PICTURE", WHITE,
-         align="center")
-    cv.rect(0, 72, W, 34, GOLD)
-    text(cv, "B30", W // 2, 70, "FRIDAY \u00b7 4 DECEMBER 2026", NAVY,
-         align="center")
-
-
-def draw_lead(cv):
-    y = 114
-    text(cv, "B18", 24, y, LEAD_KICKER, RED)
-    text(cv, "B40", 24, 138, LEAD_HEAD, INK)
-    para(cv, "R24", 24, 192, LEAD_BODY, INK, 716, 30)
-    icon_explosion(cv, 900, 200)
-    cv.hline(24, 286, W - 48, INK, 2)
-
-
 def draw_timeline(cv):
-    y = 292
-    text(cv, "B22", 24, y, "THE DAY IN TIME", NAVY)
-    cv.hline(24, 318, W - 48, GOLD, 3)
-    col_w = (W - 48 - 5 * 10) // 6
-    for i, (t, city, what) in enumerate(TIMELINE):
-        x = 24 + i * (col_w + 10)
-        cv.disc(x + 8, 319, 5, GOLD)
-        cv.ring(x + 8, 319, 5, GOLD_DARK, 1)
-        text(cv, "B22", x, 326, t, NAVY)
-        text(cv, "B18", x, 348, city, GOLD_DARK)
-        para(cv, "R20", x, 368, what, INK, col_w, 21)
-    cv.hline(24, 440, W - 48, CREAM_LINE, 2)
+    x = 28
+    draw_text(cv, "B22", x, 344, "THE DAY IN TIME", NAVY)
+    cv.rect(x, 352, W - 2 * x, 3, GOLD)
+    colw = 151
+    gap = 12
+    for i, (t, city, txt) in enumerate(TIMELINE):
+        cx = x + i * (colw + gap)
+        if i:
+            cv.rect(cx - 7, 364, 1, 88, (210, 204, 190))
+        cv.disc(cx + 5, 364, 4, GOLD)
+        draw_text(cv, "B22", cx, 378, t, NAVY)
+        draw_text(cv, "B18", cx, 400, city, BROWN)
+        draw_wrapped(cv, "R20", cx, 424, txt, INK, colw, 24)
+    cv.rect(x, 458, W - 2 * x, 2, INK)
 
 
 def draw_cards(cv):
-    card_w = 317
-    card_h = 128
-    xs = [24, 353, 682]
-    ys = [448, 584]
-    for idx, (kicker, head, body, accent, icon) in enumerate(CARDS):
-        x = xs[idx % 3]
-        y = ys[idx // 3]
-        cv.rect(x, y, card_w, card_h, CARD_BG)
-        cv.rect(x, y, card_w, card_h, CREAM_LINE)  # border base
-        cv.rect(x + 1, y + 1, card_w - 2, card_h - 2, CARD_BG)
-        cv.rect(x, y, card_w, 5, accent)
-        text(cv, "B18", x + 12, y + 10, kicker, accent)
-        ICONS[icon](cv, x + card_w - 30, y + 28)
-        yy = para(cv, "B22", x + 12, y + 32, head, INK, card_w - 80, 24)
-        para(cv, "R20", x + 12, yy + 4, body, MUTED, card_w - 24, 20)
+    cw = 314
+    ch = 128
+    gap = 12
+    x0 = 28
+    for idx, (kick, head, body, color, icon) in enumerate(CARDS):
+        row = idx // 3
+        col = idx % 3
+        x = x0 + col * (cw + gap)
+        y = 462 + row * (ch + 8)
+        cv.rect(x, y, cw, ch, WHITE)
+        cv.rect(x, y, cw, 4, color)
+        cv.rect(x, y, 1, ch, (220, 214, 200))
+        cv.rect(x + cw - 1, y, 1, ch, (220, 214, 200))
+        cv.rect(x, y + ch - 1, cw, 1, (220, 214, 200))
+        draw_text(cv, "B18", x + 12, y + 23, kick, color)
+        ICONS[icon](cv, x + cw - 64, y + 10, 54)
+        hl = wrap("B22", head, cw - 92)
+        yy = y + 48
+        for ln in hl[:2]:
+            draw_text(cv, "B22", x + 12, yy, ln, INK)
+            yy += 25
+        draw_wrapped(cv, "R20", x + 12, y + 100, body, GREY, cw - 24, 21)
 
 
 def draw_regions(cv):
-    y = 720
-    text(cv, "B22", 24, y, "AROUND THE WORLD", NAVY)
-    cv.hline(24, 746, W - 48, GOLD, 3)
-    col_w = (W - 48 - 3 * 16) // 4
+    x = 28
+    draw_text(cv, "B22", x, 750, "AROUND THE WORLD", NAVY)
+    cv.rect(x, 758, W - 2 * x, 3, GOLD)
+    colw = 233
+    gap = 12
     for i, (name, items) in enumerate(REGIONS):
-        x = 24 + i * (col_w + 16)
-        text(cv, "B18", x, 752, name, NAVY)
-        yy = 774
-        for item in items:
-            yy = para(cv, "R20", x, yy, item, INK, col_w, 21)
+        cx = x + i * (colw + gap)
+        draw_text(cv, "B18", cx, 782, name, NAVY)
+        y = 806
+        for it in items:
+            n = draw_wrapped(cv, "R20", cx, y, it, INK, colw, 21)
+            y += n * 21 + 4
 
 
 def draw_ticker(cv):
-    cv.rect(0, 904, W, H - 904, NAVY_DARK)
-    cv.rect(0, 904, W, 3, GOLD)
-    label = "ALSO TODAY"
-    sep = "  \u2022  "
-    # Build wrapped lines: label first, then items separated by dots.
-    f = FONTS["R20"]
-    lf = FONTS["B22"]
-    words = []
-    words.append(("label", label))
-    for item in TICKER_ITEMS:
-        words.append(("item", item))
+    cv.rect(0, 936, W, 88, NAVY)
+    joined = " \u2022 ".join(TICKER)
+    prefix = "ALSO TODAY \u2022 "
+    pw = text_width("B18", prefix)
+    words = joined.split(" ")
     lines = []
-    cur = []
-    cur_w = 0
-    max_w = W - 48
-    for kind, chunk in words:
-        font = lf if kind == "label" else f
-        piece_w = font.width(chunk)
-        sep_w = f.width(sep) if cur else 0
-        if cur and cur_w + sep_w + piece_w > max_w:
-            lines.append(cur)
-            cur = [(kind, chunk)]
-            cur_w = piece_w
+    cur = ""
+    limit = W - 56 - pw
+    for wd in words:
+        trial = wd if not cur else cur + " " + wd
+        if text_width("R20", trial) <= limit or not cur:
+            cur = trial
         else:
-            if cur:
-                cur.append(("sep", sep))
-                cur_w += sep_w
-            cur.append((kind, chunk))
-            cur_w += piece_w
+            lines.append(cur)
+            cur = wd
+            limit = W - 56
     if cur:
         lines.append(cur)
-    y = 914
-    for line in lines:
-        x = 24
-        for kind, chunk in line:
-            if kind == "label":
-                x += lf.draw(cv, x, y, chunk, GOLD)
-            elif kind == "sep":
-                x += f.draw(cv, x, y, chunk, GOLD)
-            else:
-                x += f.draw(cv, x, y, chunk, WHITE)
-        y += 23
-    return y
+    print("ticker lines:", len(lines))
+    y = 954
+    draw_text(cv, "B18", 28, y, prefix, GOLD)
+    draw_text(cv, "R20", 28 + pw, y, lines[0], WHITE)
+    for ln in lines[1:]:
+        y += 20
+        draw_text(cv, "R20", 28, y, ln, WHITE)
 
 
 def main():
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
     cv = Canvas(W, H, PAPER)
     draw_masthead(cv)
     draw_lead(cv)
     draw_timeline(cv)
     draw_cards(cv)
     draw_regions(cv)
-    end = draw_ticker(cv)
-    path = os.path.join(out_dir, "entry.png")
-    write_png(path, W, H, cv.px)
-    print("masthead 0-106")
-    print("lead 114-286")
-    print("timeline 292-440")
-    print("cards 448-712")
-    print("regions 720-900")
-    print("ticker 904-%d (canvas %d)" % (end, H))
-    print("wrote %s" % path)
+    draw_ticker(cv)
+    out = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    os.makedirs(out, exist_ok=True)
+    write_png(os.path.join(out, "entry.png"), cv)
 
 
 if __name__ == "__main__":
     main()
+
+
+
+
+
+
+
